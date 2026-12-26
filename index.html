@@ -38,6 +38,10 @@ video{width:100%;aspect-ratio:4/3;object-fit:cover;background:#143D59;border-rad
 #listo h1{font-size:56px}
 #mov{font-size:30px;font-weight:700;border-left:8px solid var(--marca);padding-left:12px;margin:10px 0}
 #ops.corregir button{background:var(--tecla);border-color:var(--linea);color:var(--tinta);font-size:22px;min-height:60px}
+video.cara{outline:8px solid #2E9E5B}
+video.mal{outline:8px solid #E5383B}
+#pista{min-height:28px;margin:0 0 10px;font-weight:700}
+.checando .logo,.checando header{display:none}
 </style>
 </head>
 <body>
@@ -57,10 +61,11 @@ video{width:100%;aspect-ratio:4/3;object-fit:cover;background:#143D59;border-rad
   </section>
 
   <section id="paso2" hidden>
+    <video id="cam" autoplay playsinline muted></video>
+    <p id="pista" role="status"></p>
     <h1 id="nombre"></h1>
     <p id="mov" hidden></p>
     <p id="ultimo"></p>
-    <video id="cam" autoplay playsinline muted></video>
     <div id="ops"></div>
     <button id="cancelar">Cancelar</button>
   </section>
@@ -117,6 +122,9 @@ function pintar(){
 }
 function ver(id){
   ['paso1','paso2','listo'].forEach(function(x){ $(x).hidden = x !== id; });
+  document.body.className = id === 'paso2' ? 'checando' : '';
+  $('pista').textContent = '';
+  $('cam').className = '';
 }
 function reiniciar(){
   sesion++;
@@ -221,18 +229,31 @@ function pausa(ms){ return new Promise(function(ok){ setTimeout(ok, ms); }); }
 function avisar(t){ $('msg').style.color = 'var(--tinta)'; $('msg').textContent = t; }
 
 // giro: 0 de frente, positivo hacia la izquierda de la persona
+// Analiza una copia del cuadro: con el video directo la librería puede quedarse esperando
+var cuadro = document.createElement('canvas');
 async function mirar(conVector){
-  var t = faceapi.detectSingleFace($('cam'), new faceapi.TinyFaceDetectorOptions({inputSize:320, scoreThreshold:0.3})).withFaceLandmarks();
+  var v = $('cam');
+  if (v.readyState < 2 || !v.videoWidth) return null;
+  cuadro.width = v.videoWidth; cuadro.height = v.videoHeight;
+  cuadro.getContext('2d').drawImage(v, 0, 0);
+  var t = faceapi.detectSingleFace(cuadro, new faceapi.TinyFaceDetectorOptions({inputSize:320, scoreThreshold:0.3})).withFaceLandmarks();
   var r = conVector ? await t.withFaceDescriptor() : await t;
   if (!r) return null;
   var p = r.landmarks.positions;
   return {giro:(p[30].x - p[0].x) / (p[16].x - p[0].x) - 0.5, vector:r.descriptor ? Array.from(r.descriptor) : null};
 }
-async function esperarCara(s, conVector, cumple, limite){
-  while (Date.now() < limite) {
+async function esperarCara(s, conVector, cumple, segundos){
+  var limite = Date.now() + segundos * 1000, vueltas = 0, sinCara = 0;
+  while (Date.now() < limite || vueltas < 3) {
     if (s !== sesion) throw new Error('Cancelado');
     var c = await mirar(conVector);
-    if (c && cumple(c.giro)) return c;
+    if (s !== sesion) throw new Error('Cancelado');
+    vueltas++;
+    sinCara = c ? 0 : sinCara + 1;
+    if (c) $('cam').className = 'cara';
+    else if (sinCara > 1) $('cam').className = 'mal';   // Un cuadro perdido no cuenta
+    if (c && cumple(c.giro)) { $('pista').textContent = ''; return c; }
+    $('pista').textContent = c ? 'Ya veo tu cara. Sigue la instrucción de arriba.' : 'No veo tu cara. Ponla completa dentro del recuadro.';
     await pausa(60);
   }
   return null;
@@ -250,23 +271,27 @@ async function camaraLista(s){
 // De frente, giro a un lado al azar y otra vez de frente
 async function capturar(s){
   await camaraLista(s);
-  var r = {foto:foto(), vectores:[], vivo:false};
+  var r = {foto:foto(), vectores:[], vivo:false, motivo:'No se pudo cargar el reconocimiento. Revisa el internet.'};
   avisar('Preparando la cámara…');
   try { await Promise.race([cargarModelos(), pausa(60000).then(function(){ throw 0; })]); }
   catch (e) { return r; }
   avisar('Mira de frente a la cámara');
-  var a = await esperarCara(s, true, deFrente, Date.now() + 15000);
+  r.motivo = 'No detecté tu cara de frente.';
+  var a = await esperarCara(s, true, deFrente, 15);
   r.foto = foto();
   if (!a) return r;
   r.vectores.push(a.vector);
+  r.motivo = 'No detecté que giraras la cabeza.';
   var lado = Math.random() < 0.5 ? 1 : -1;
   avisar(lado > 0 ? '← Gira la cabeza hacia tu izquierda' : 'Gira la cabeza hacia tu derecha →');
-  if (!await esperarCara(s, false, function(g){ return g * lado > 0.16; }, Date.now() + 12000)) return r;
+  if (!await esperarCara(s, false, function(g){ return g * lado > 0.16; }, 12)) return r;
   avisar('Ahora mira de frente otra vez');
-  var b = await esperarCara(s, true, deFrente, Date.now() + 12000);
+  r.motivo = 'No te vi de frente al final.';
+  var b = await esperarCara(s, true, deFrente, 12);
   if (!b) return r;
   r.vectores.push(b.vector);
   r.vivo = true;
+  r.motivo = 'Tu cara no coincide con la registrada para este PIN.';
   r.foto = foto();
   return r;
 }
@@ -283,7 +308,7 @@ async function registrarRostro(){
     try { await cargarModelos(); } catch (e) { throw new Error('No se pudo cargar el reconocimiento. Revisa tu internet.'); }
     while (v.length < 5) {
       avisar('Mira de frente. Toma ' + (v.length + 1) + ' de 5');
-      var c = await esperarCara(s, true, function(g){ return Math.abs(g) < 0.13; }, Date.now() + 20000);
+      var c = await esperarCara(s, true, function(g){ return Math.abs(g) < 0.13; }, 20);
       if (!c) throw new Error('No se ve bien el rostro. Busca más luz e intenta otra vez.');
       v.push(c.vector);
       await pausa(700);
@@ -332,10 +357,13 @@ async function registrar(tipo){
 }
 async function intentar(s, elPin, u){
   var c;
+  $('pista').textContent = '';
+  $('cam').className = '';
   if (conRostro) c = await capturar(s);
-  else { await camaraLista(s); avisar('Mira a la cámara'); await pausa(3000); if (s !== sesion) return; c = {foto:foto(), vectores:[], vivo:false}; }
+  else { await camaraLista(s); avisar('Mira a la cámara'); $('pista').textContent = 'Aún no tienes tu rostro registrado. Avisa a la oficina.'; await pausa(3000); if (s !== sesion) return; c = {foto:foto(), vectores:[], vivo:false}; }
   if (s !== sesion) return;
-  avisar('Guardando…');
+  avisar('Revisando…');
+  $('pista').textContent = '';
   $('ops').hidden = true;
   $('cancelar').disabled = true;
   llamar('checar', [{pin:elPin, clave:CLAVE, tipo:movimiento, foto:c.foto, vectores:c.vectores, vivo:c.vivo,
@@ -343,23 +371,28 @@ async function intentar(s, elPin, u){
     $('cancelar').disabled = false;
     if (!r.reintentar) return listo(r);
     $('ops').hidden = !auto;
-    avisar('No te reconocí. Quítate casco, lentes o cubrebocas. ' + (r.quedan === 1 ? 'Queda 1 intento.' : 'Quedan ' + r.quedan + ' intentos.'));
-    return pausa(3500).then(function(){ if (s === sesion) return intentar(s, elPin, u); });
+    $('cam').className = 'mal';
+    $('msg').style.color = '';
+    $('msg').textContent = c.motivo + ' ' + (r.quedan === 1 ? 'Queda 1 intento.' : 'Quedan ' + r.quedan + ' intentos.');
+    $('pista').textContent = 'Quítate casco, lentes o cubrebocas y busca buena luz.';
+    return pausa(4500).then(function(){ if (s === sesion) return intentar(s, elPin, u); });
   }).catch(function(e){ if (s === sesion) fallaServidor(e); });
 }
 function fallaServidor(e){ $('cancelar').disabled = false; falla(e); }
 function listo(r){
-  terminar(ETIQUETA[r.tipo] + ' ' + r.hora, MENSAJE[r.tipo] + r.nombre + '! ' +
-    (r.revision ? 'Tu registro quedó guardado y la oficina lo va a revisar.' : 'Tu registro quedó guardado.'));
+  if (r.revision) terminar('Pendiente de revisión', ETIQUETA[r.tipo] + ' ' + r.hora + ', ' + r.nombre + '. ' +
+    'Quedó guardado con tu foto y la oficina lo va a revisar.', true);
+  else terminar(ETIQUETA[r.tipo] + ' ' + r.hora, MENSAJE[r.tipo] + r.nombre + '! Tu registro quedó guardado.');
 }
-function terminar(titulo, texto){
+function terminar(titulo, texto, mal){
   $('cancelar').disabled = false;
   reiniciar();
   ocupado = true;
   $('rTipo').textContent = titulo;
+  $('rTipo').style.color = mal ? 'var(--error)' : '';
   $('rTexto').textContent = texto;
   ver('listo');
-  setTimeout(reiniciar, 5000);
+  setTimeout(reiniciar, 6000);
 }
 $('cancelar').onclick = reiniciar;
 
