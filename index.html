@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<script>
+var API = 'https://script.google.com/macros/s/AKfycbz3wBGnf3giwqxSowwv7_uGUy5wz6E0nPA2hCcr0eo64wSOxeL_KWByQj-bo1tllW90SQ/exec';
+</script>
+<title>Checador</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--fondo:#E3E9EE;--tinta:#173653;--tecla:#FFFFFF;--linea:#93A6B7;--marca:#E9C23F;--sobre:#173653;--error:#A3201D}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--fondo:#173653;--tinta:#EDF2F6;--tecla:#254A6B;--linea:#6C8AA5;--error:#FFB0A8}}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+body{background:var(--fondo);color:var(--tinta);font:500 22px/1.25 'Barlow Condensed','Arial Narrow',sans-serif;min-height:100vh}
+main{max-width:420px;margin:auto;padding:16px 20px 28px}
+#reloj{font-size:76px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.logo{background:#FFFFFF;border-bottom:6px solid var(--marca);padding:14px 20px}
+.logo img{display:block;width:170px;margin:auto}
+.punteado{border-bottom:3px dashed var(--linea);padding-bottom:12px;margin-bottom:16px}
+button{font:inherit;color:var(--tinta);background:var(--tecla);border:1px solid var(--linea);border-radius:4px;min-height:60px;width:100%;cursor:pointer;touch-action:manipulation}
+button:active{background:var(--marca);color:var(--sobre)}
+button:focus-visible{outline:3px solid var(--marca);outline-offset:2px}
+button:disabled{opacity:.5}
+#teclas{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#teclas button{font-size:32px;font-weight:700}
+#teclas .chica{font-size:22px}
+#puntos{display:flex;gap:12px;margin:12px 0 16px}
+#puntos i{flex:1;height:14px;border:2px solid var(--tinta);border-radius:2px}
+#puntos i.on{background:var(--marca)}
+#msg{color:var(--error);min-height:28px;margin:8px 0;font-size:26px;font-weight:700}
+h1{font-size:36px;line-height:1.1}
+video{width:100%;aspect-ratio:4/3;object-fit:cover;background:#143D59;border-radius:4px;transform:scaleX(-1);margin:12px 0}
+#ops{display:grid;gap:10px;margin:12px 0}
+#ops button{background:var(--marca);border-color:var(--marca);color:var(--sobre);font-size:30px;font-weight:700;min-height:72px}
+#listo h1{font-size:56px}
+</style>
+</head>
+<body>
+<div class="logo" id="marca" hidden><img id="logo" alt=""></div>
+<main>
+  <header class="punteado">
+    <div id="reloj">--:--</div>
+    <p id="fecha"></p>
+  </header>
+
+  <p id="msg" role="alert"></p>
+
+  <section id="paso1">
+    <p id="titulo">Escribe tu PIN</p>
+    <div id="puntos"><i></i><i></i><i></i><i></i></div>
+    <div id="teclas"></div>
+  </section>
+
+  <section id="paso2" hidden>
+    <h1 id="nombre"></h1>
+    <p id="ultimo"></p>
+    <video id="cam" autoplay playsinline muted></video>
+    <div id="ops"></div>
+    <button id="cancelar">Cancelar</button>
+  </section>
+
+  <section id="listo" hidden>
+    <h1 id="rTipo"></h1>
+    <p id="rTexto"></p>
+  </section>
+
+</main>
+<script>
+var datosLink = new URLSearchParams(location.search);
+var CLAVE = datosLink.get('k') || '';
+var REGISTRO = datosLink.get('r') || '';
+var ETIQUETA = {ENTRADA:'Entrada', COMIDA:'Salgo a comer', REGRESO:'Regreso de comer', SALIDA:'Salida'};
+var MENSAJE = {ENTRADA:'¡Buen turno, ', COMIDA:'¡Buen provecho, ', REGRESO:'¡Qué bueno verte de regreso, ', SALIDA:'¡Gracias por tu trabajo, '};
+var $ = function(id){ return document.getElementById(id); };
+var pin = '', stream = null, ocupado = false, espera = null, sesion = 0, conRostro = false, errorCamara = '', listoLink = false;
+
+// Habla con tu Google Sheets
+async function llamar(accion, datos){
+  var r;
+  try {
+    r = await (await fetch(API, {method:'POST', body:JSON.stringify({accion:accion, datos:datos})})).json();
+  } catch (e) {
+    throw new Error('Sin conexión con el checador. Pon tu PIN otra vez y revisa tu último registro.');
+  }
+  if (!r.ok) throw new Error(r.error);
+  return r.dato;
+}
+
+function reloj(){
+  var d = new Date();
+  $('reloj').textContent = d.toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit',hour12:false});
+  $('fecha').textContent = d.toLocaleDateString('es-MX',{weekday:'long',day:'numeric',month:'long'});
+}
+reloj(); setInterval(reloj, 1000);
+
+['1','2','3','4','5','6','7','8','9','Borrar','0'].forEach(function(t){
+  var b = document.createElement('button');
+  b.textContent = t;
+  if (t === 'Borrar') b.className = 'chica';
+  b.onclick = function(){ tecla(t); };
+  $('teclas').appendChild(b);
+});
+document.addEventListener('keydown', function(e){
+  if ($('paso1').hidden) return;
+  if (/^\d$/.test(e.key)) tecla(e.key);
+  if (e.key === 'Backspace') tecla('Borrar');
+});
+
+function pintar(){
+  [].forEach.call($('puntos').children, function(p,i){ p.className = i < pin.length ? 'on' : ''; });
+}
+function ver(id){
+  ['paso1','paso2','listo'].forEach(function(x){ $(x).hidden = x !== id; });
+}
+function reiniciar(){
+  sesion++;
+  clearTimeout(espera);
+  if (stream) stream.getTracks().forEach(function(t){ t.stop(); });
+  stream = null; pin = ''; ocupado = false;
+  pintar(); $('msg').textContent = ''; ver('paso1');
+}
+function falla(e){ reiniciar(); $('msg').style.color = ''; $('msg').textContent = (e && e.message || String(e)).replace(/^\w*Error: /,''); }
+
+function tecla(t){
+  if (ocupado || !listoLink) return;
+  $('msg').textContent = '';
+  pin = t === 'Borrar' ? pin.slice(0,-1) : (pin + t).slice(0,4);
+  pintar();
+  if (pin.length === 4) {
+    ocupado = true;
+    $('msg').textContent = 'Buscando…';
+    (REGISTRO ? llamar('identificarRegistro', [pin, REGISTRO]) : llamar('identificar', [pin, CLAVE])).then(mostrar).catch(falla);
+  }
+}
+
+function mostrar(r){
+  ocupado = false;
+  $('msg').textContent = '';
+  conRostro = r.rostro;
+  $('nombre').textContent = REGISTRO ? r.nombre : 'Hola, ' + r.nombre;
+  $('ultimo').textContent = REGISTRO ? (r.registrado ? 'Ya tiene rostro. Si sigues, se reemplaza.' : 'Aún no tiene rostro registrado') :
+    r.ultimo ? 'Último registro: ' + r.ultimo : 'Es tu primer registro';
+  $('ops').innerHTML = '';
+  $('ops').hidden = false;
+  (REGISTRO ? ['ROSTRO'] : r.opciones).forEach(function(o){
+    var b = document.createElement('button');
+    b.textContent = REGISTRO ? 'Registrar rostro' : ETIQUETA[o];
+    b.onclick = function(){ if (REGISTRO) registrarRostro(); else registrar(o); };
+    $('ops').appendChild(b);
+  });
+  ver('paso2');
+  espera = setTimeout(reiniciar, 60000);
+  var s = sesion;
+  $('cam').hidden = false;
+  errorCamara = '';
+  if (!navigator.mediaDevices) { $('cam').hidden = true; errorCamara = 'navegador sin cámara'; return; }
+  navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}, audio:false}).then(function(m){
+    if (s !== sesion) { m.getTracks().forEach(function(t){ t.stop(); }); return; }
+    stream = m; $('cam').srcObject = m;
+    $('cam').play().catch(function(){});
+  }).catch(function(e){ $('cam').hidden = true; errorCamara = e.name; });
+}
+
+function aJpeg(src, w, h){
+  var c = document.createElement('canvas');
+  c.width = 480; c.height = Math.round(480 * h / w);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.6);
+}
+function foto(){ return aJpeg($('cam'), $('cam').videoWidth, $('cam').videoHeight); }
+
+/* ---------- Rostro ---------- */
+var LIB = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/';
+var modelos = null;
+function cargarModelos(){
+  if (!modelos) {
+    modelos = new Promise(function(ok, no){
+      var e = document.createElement('script');
+      e.src = LIB + 'dist/face-api.js';
+      e.onload = ok; e.onerror = no;
+      document.head.appendChild(e);
+    }).then(async function(){
+      // Tarjeta gráfica si se puede; si no, procesador (más lento)
+      var ok = await faceapi.tf.setBackend('webgl').catch(function(){ return false; });
+      if (!ok) await faceapi.tf.setBackend('cpu');
+      await faceapi.tf.ready();
+      return Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(LIB + 'model/'),
+        faceapi.nets.faceLandmark68Net.loadFromUri(LIB + 'model/'),
+        faceapi.nets.faceRecognitionNet.loadFromUri(LIB + 'model/')
+      ]);
+    });
+    modelos.catch(function(){ modelos = null; });
+  }
+  return modelos;
+}
+function pausa(ms){ return new Promise(function(ok){ setTimeout(ok, ms); }); }
+function avisar(t){ $('msg').style.color = 'var(--tinta)'; $('msg').textContent = t; }
+
+// giro: 0 de frente, positivo hacia la izquierda de la persona
+async function mirar(conVector){
+  var t = faceapi.detectSingleFace($('cam'), new faceapi.TinyFaceDetectorOptions({inputSize:320, scoreThreshold:0.3})).withFaceLandmarks();
+  var r = conVector ? await t.withFaceDescriptor() : await t;
+  if (!r) return null;
+  var p = r.landmarks.positions;
+  return {giro:(p[30].x - p[0].x) / (p[16].x - p[0].x) - 0.5, vector:r.descriptor ? Array.from(r.descriptor) : null};
+}
+async function esperarCara(s, conVector, cumple, limite){
+  while (Date.now() < limite) {
+    if (s !== sesion) throw new Error('Cancelado');
+    var c = await mirar(conVector);
+    if (c && cumple(c.giro)) return c;
+    await pausa(60);
+  }
+  return null;
+}
+function deFrente(g){ return Math.abs(g) < 0.1; }
+async function camaraLista(s){
+  for (var i = 0; i < 300 && !errorCamara; i++) {
+    if (s !== sesion) throw new Error('Cancelado');
+    if (stream && $('cam').videoWidth) return;
+    await pausa(100);
+  }
+  throw new Error('No se pudo abrir la cámara. Dale permiso a esta página y vuelve a intentar. (' + (errorCamara || 'sin imagen') + ')');
+}
+
+// De frente, giro a un lado al azar y otra vez de frente
+async function capturar(s){
+  await camaraLista(s);
+  var r = {foto:foto(), vectores:[], vivo:false};
+  avisar('Preparando la cámara…');
+  try { await Promise.race([cargarModelos(), pausa(60000).then(function(){ throw 0; })]); }
+  catch (e) { return r; }
+  avisar('Mira de frente a la cámara');
+  var a = await esperarCara(s, true, deFrente, Date.now() + 15000);
+  r.foto = foto();
+  if (!a) return r;
+  r.vectores.push(a.vector);
+  var lado = Math.random() < 0.5 ? 1 : -1;
+  avisar(lado > 0 ? '← Gira la cabeza hacia tu izquierda' : 'Gira la cabeza hacia tu derecha →');
+  if (!await esperarCara(s, false, function(g){ return g * lado > 0.16; }, Date.now() + 12000)) return r;
+  avisar('Ahora mira de frente otra vez');
+  var b = await esperarCara(s, true, deFrente, Date.now() + 12000);
+  if (!b) return r;
+  r.vectores.push(b.vector);
+  r.vivo = true;
+  r.foto = foto();
+  return r;
+}
+
+async function registrarRostro(){
+  if (ocupado) return;
+  ocupado = true;
+  clearTimeout(espera);
+  var s = sesion, elPin = pin, v = [];
+  $('ops').firstChild.disabled = true;
+  try {
+    await camaraLista(s);
+    avisar('Preparando la cámara…');
+    try { await cargarModelos(); } catch (e) { throw new Error('No se pudo cargar el reconocimiento. Revisa tu internet.'); }
+    while (v.length < 5) {
+      avisar('Mira de frente. Toma ' + (v.length + 1) + ' de 5');
+      var c = await esperarCara(s, true, function(g){ return Math.abs(g) < 0.13; }, Date.now() + 20000);
+      if (!c) throw new Error('No se ve bien el rostro. Busca más luz e intenta otra vez.');
+      v.push(c.vector);
+      await pausa(700);
+    }
+    if (s !== sesion) return;
+    avisar('Guardando…');
+    $('cancelar').disabled = true;
+    llamar('guardarRostro', [elPin, REGISTRO, v]).then(function(r){
+      terminar('Rostro registrado', r.nombre + ' ya puede checar.');
+    }).catch(fallaServidor);
+  } catch (e) { if (s === sesion) falla(e); }
+}
+
+function idCelular(){
+  try {
+    var id = localStorage.getItem('checador_celular');
+    if (!id) {
+      id = Array.from(crypto.getRandomValues(new Uint8Array(16)), function(n){ return ('0' + n.toString(16)).slice(-2); }).join('');
+      localStorage.setItem('checador_celular', id);
+    }
+    return id;
+  } catch (e) { return ''; }
+}
+function ubicacion(){
+  if (CLAVE) return Promise.resolve({});
+  return new Promise(function(ok, no){
+    if (!navigator.geolocation) return no(new Error('Este celular no permite compartir la ubicación.'));
+    navigator.geolocation.getCurrentPosition(function(p){
+      ok({lat:p.coords.latitude, lng:p.coords.longitude, precision:p.coords.accuracy});
+    }, function(){ no(new Error('Activa la ubicación y dale permiso a esta página.')); },
+    {enableHighAccuracy:true, timeout:20000, maximumAge:0});
+  });
+}
+
+async function registrar(tipo){
+  if (ocupado) return;
+  ocupado = true;
+  clearTimeout(espera);
+  [].forEach.call($('ops').children, function(b){ b.disabled = true; });
+  $('ops').hidden = true;
+  var s = sesion;
+  try {
+    var u = await ubicacion();
+    if (s === sesion) await intentar(s, tipo, pin, u);
+  } catch (e) { if (s === sesion) falla(e); }
+}
+async function intentar(s, tipo, elPin, u){
+  var c;
+  if (conRostro) c = await capturar(s);
+  else { await camaraLista(s); c = {foto:foto(), vectores:[], vivo:false}; }
+  if (s !== sesion) return;
+  avisar('Guardando…');
+  $('cancelar').disabled = true;
+  llamar('checar', [{pin:elPin, clave:CLAVE, tipo:tipo, foto:c.foto, vectores:c.vectores, vivo:c.vivo,
+    celular:CLAVE ? '' : idCelular(), lat:u.lat, lng:u.lng, precision:u.precision}]).then(function(r){
+    $('cancelar').disabled = false;
+    if (!r.reintentar) return listo(r);
+    avisar('No te reconocí. Quítate casco, lentes o cubrebocas. ' + (r.quedan === 1 ? 'Queda 1 intento.' : 'Quedan ' + r.quedan + ' intentos.'));
+    return pausa(3500).then(function(){ if (s === sesion) return intentar(s, tipo, elPin, u); });
+  }).catch(function(e){ if (s === sesion) fallaServidor(e); });
+}
+function fallaServidor(e){ $('cancelar').disabled = false; falla(e); }
+function listo(r){
+  terminar(ETIQUETA[r.tipo] + ' ' + r.hora, MENSAJE[r.tipo] + r.nombre + '! ' +
+    (r.revision ? 'Tu registro quedó guardado y la oficina lo va a revisar.' : 'Tu registro quedó guardado.'));
+}
+function terminar(titulo, texto){
+  $('cancelar').disabled = false;
+  reiniciar();
+  ocupado = true;
+  $('rTipo').textContent = titulo;
+  $('rTexto').textContent = texto;
+  ver('listo');
+  setTimeout(reiniciar, 5000);
+}
+$('cancelar').onclick = reiniciar;
+
+// Al abrir: revisa el link y pone tu logo
+avisar('Conectando…');
+llamar('inicio', [CLAVE, REGISTRO]).then(function(r){
+  if ((CLAVE && !r.clave) || (REGISTRO && !r.registro)) throw new Error('Este link ya no sirve. Pide el nuevo a la oficina.');
+  if (REGISTRO) $('titulo').textContent = 'Registro de rostros. Escribe el PIN del empleado';
+  if (/^data:image\//.test(r.logo)) { $('logo').src = r.logo; $('logo').alt = r.empresa; $('marca').hidden = false; }
+  listoLink = true;
+  $('msg').textContent = '';
+  cargarModelos().catch(function(){});
+}).catch(falla);
+</script>
+</body>
+</html>
