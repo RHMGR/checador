@@ -36,6 +36,8 @@ video{width:100%;aspect-ratio:4/3;object-fit:cover;background:#143D59;border-rad
 #ops{display:grid;gap:10px;margin:12px 0}
 #ops button{background:var(--marca);border-color:var(--marca);color:var(--sobre);font-size:30px;font-weight:700;min-height:72px}
 #listo h1{font-size:56px}
+#mov{font-size:30px;font-weight:700;border-left:8px solid var(--marca);padding-left:12px;margin:10px 0}
+#ops.corregir button{background:var(--tecla);border-color:var(--linea);color:var(--tinta);font-size:22px;min-height:60px}
 </style>
 </head>
 <body>
@@ -56,6 +58,7 @@ video{width:100%;aspect-ratio:4/3;object-fit:cover;background:#143D59;border-rad
 
   <section id="paso2" hidden>
     <h1 id="nombre"></h1>
+    <p id="mov" hidden></p>
     <p id="ultimo"></p>
     <video id="cam" autoplay playsinline muted></video>
     <div id="ops"></div>
@@ -75,7 +78,7 @@ var REGISTRO = datosLink.get('r') || '';
 var ETIQUETA = {ENTRADA:'Entrada', COMIDA:'Salgo a comer', REGRESO:'Regreso de comer', SALIDA:'Salida'};
 var MENSAJE = {ENTRADA:'¡Buen turno, ', COMIDA:'¡Buen provecho, ', REGRESO:'¡Qué bueno verte de regreso, ', SALIDA:'¡Gracias por tu trabajo, '};
 var $ = function(id){ return document.getElementById(id); };
-var pin = '', stream = null, ocupado = false, espera = null, sesion = 0, conRostro = false, errorCamara = '', listoLink = false;
+var pin = '', stream = null, ocupado = false, espera = null, sesion = 0, conRostro = false, errorCamara = '', listoLink = false, movimiento = '', auto = false;
 
 // Habla con tu Google Sheets
 async function llamar(accion, datos){
@@ -143,25 +146,42 @@ function mostrar(r){
   $('nombre').textContent = REGISTRO ? r.nombre : 'Hola, ' + r.nombre;
   $('ultimo').textContent = REGISTRO ? (r.registrado ? 'Ya tiene rostro. Si sigues, se reemplaza.' : 'Aún no tiene rostro registrado') :
     r.ultimo ? 'Último registro: ' + r.ultimo : 'Es tu primer registro';
+  auto = !REGISTRO && !!r.sugerido;
   $('ops').innerHTML = '';
   $('ops').hidden = false;
-  (REGISTRO ? ['ROSTRO'] : r.opciones).forEach(function(o){
-    var b = document.createElement('button');
-    b.textContent = REGISTRO ? 'Registrar rostro' : ETIQUETA[o];
-    b.onclick = function(){ if (REGISTRO) registrarRostro(); else registrar(o); };
-    $('ops').appendChild(b);
+  $('ops').className = auto ? 'corregir' : '';
+  $('mov').hidden = !auto;
+  if (auto) elegir(r.sugerido, r.opciones);
+  else (REGISTRO ? ['ROSTRO'] : r.opciones).forEach(function(o){
+    boton(REGISTRO ? 'Registrar rostro' : ETIQUETA[o], function(){ if (REGISTRO) registrarRostro(); else registrar(o); });
   });
   ver('paso2');
   espera = setTimeout(reiniciar, 60000);
   var s = sesion;
   $('cam').hidden = false;
   errorCamara = '';
-  if (!navigator.mediaDevices) { $('cam').hidden = true; errorCamara = 'navegador sin cámara'; return; }
+  if (!navigator.mediaDevices) { $('cam').hidden = true; errorCamara = 'navegador sin cámara'; falla(new Error('Este navegador no permite usar la cámara.')); return; }
   navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}, audio:false}).then(function(m){
     if (s !== sesion) { m.getTracks().forEach(function(t){ t.stop(); }); return; }
     stream = m; $('cam').srcObject = m;
     $('cam').play().catch(function(){});
   }).catch(function(e){ $('cam').hidden = true; errorCamara = e.name; });
+  if (auto) registrar(movimiento);
+}
+function boton(texto, accion){
+  var b = document.createElement('button');
+  b.textContent = texto;
+  b.onclick = accion;
+  $('ops').appendChild(b);
+}
+// Movimiento automático, con opción de corregirlo antes de que se guarde
+function elegir(tipo, opciones){
+  movimiento = tipo;
+  $('mov').textContent = ETIQUETA[tipo];
+  $('ops').innerHTML = '';
+  opciones.forEach(function(o){
+    if (o !== tipo) boton('No, es: ' + ETIQUETA[o], function(){ elegir(o, opciones); });
+  });
 }
 
 function aJpeg(src, w, h){
@@ -302,27 +322,29 @@ async function registrar(tipo){
   if (ocupado) return;
   ocupado = true;
   clearTimeout(espera);
-  [].forEach.call($('ops').children, function(b){ b.disabled = true; });
-  $('ops').hidden = true;
+  movimiento = tipo;
+  if (!auto) $('ops').hidden = true;
   var s = sesion;
   try {
     var u = await ubicacion();
-    if (s === sesion) await intentar(s, tipo, pin, u);
+    if (s === sesion) await intentar(s, pin, u);
   } catch (e) { if (s === sesion) falla(e); }
 }
-async function intentar(s, tipo, elPin, u){
+async function intentar(s, elPin, u){
   var c;
   if (conRostro) c = await capturar(s);
-  else { await camaraLista(s); c = {foto:foto(), vectores:[], vivo:false}; }
+  else { await camaraLista(s); avisar('Mira a la cámara'); await pausa(3000); if (s !== sesion) return; c = {foto:foto(), vectores:[], vivo:false}; }
   if (s !== sesion) return;
   avisar('Guardando…');
+  $('ops').hidden = true;
   $('cancelar').disabled = true;
-  llamar('checar', [{pin:elPin, clave:CLAVE, tipo:tipo, foto:c.foto, vectores:c.vectores, vivo:c.vivo,
+  llamar('checar', [{pin:elPin, clave:CLAVE, tipo:movimiento, foto:c.foto, vectores:c.vectores, vivo:c.vivo,
     celular:CLAVE ? '' : idCelular(), lat:u.lat, lng:u.lng, precision:u.precision}]).then(function(r){
     $('cancelar').disabled = false;
     if (!r.reintentar) return listo(r);
+    $('ops').hidden = !auto;
     avisar('No te reconocí. Quítate casco, lentes o cubrebocas. ' + (r.quedan === 1 ? 'Queda 1 intento.' : 'Quedan ' + r.quedan + ' intentos.'));
-    return pausa(3500).then(function(){ if (s === sesion) return intentar(s, tipo, elPin, u); });
+    return pausa(3500).then(function(){ if (s === sesion) return intentar(s, elPin, u); });
   }).catch(function(e){ if (s === sesion) fallaServidor(e); });
 }
 function fallaServidor(e){ $('cancelar').disabled = false; falla(e); }
