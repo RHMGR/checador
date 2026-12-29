@@ -42,6 +42,15 @@ video.cara{outline:8px solid #2E9E5B}
 video.mal{outline:8px solid #E5383B}
 #pista{min-height:28px;margin:0 0 10px;font-weight:700}
 .checando .logo,.checando header{display:none}
+.checando #msg{display:flex;align-items:center;justify-content:center;text-align:center;min-height:124px;margin:0 0 16px;padding:10px 14px;border-radius:6px;background:var(--marca);color:var(--sobre);font-size:46px;line-height:1.05}
+.checando #msg.mal{background:#B3261E;color:#FFFFFF;font-size:32px}
+.checando #msg:empty{display:none}
+.bien,.revisar{color:#FFFFFF}
+.bien{background:#1F7A45}
+.revisar{background:#B3261E}
+.bien main,.revisar main{text-align:center}
+.bien header,.revisar header{display:none}
+.bien #rTexto,.revisar #rTexto{font-size:32px;margin-top:12px}
 </style>
 </head>
 <body>
@@ -133,16 +142,67 @@ function reiniciar(){
   stream = null; pin = ''; ocupado = false;
   pintar(); $('msg').textContent = ''; ver('paso1');
 }
-function falla(e){ reiniciar(); $('msg').style.color = ''; $('msg').textContent = (e && e.message || String(e)).replace(/^\w*Error: /,''); }
+function falla(e){
+  var t = (e && e.message || String(e)).replace(/^\w*Error: /,'');
+  reiniciar();
+  letrero(t, true);
+  sonar('mal');
+  hablar(t.replace(/\(.*?\)/g, ''));
+}
+// Letrero principal: amarillo para instrucciones, rojo para errores
+function letrero(t, mal){ $('msg').className = mal ? 'mal' : ''; $('msg').textContent = t; }
+
+/* ---------- Voz y sonidos ---------- */
+var audio = null, frase = null;
+// El navegador solo permite sonido después de que alguien toca la pantalla
+function despertarSonido(){
+  try {
+    if (!audio) {
+      audio = new (window.AudioContext || window.webkitAudioContext)();
+      if (window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
+    }
+    if (audio.state !== 'running') audio.resume();
+  } catch (e) {}
+}
+function hablar(t){
+  try {
+    if (!window.speechSynthesis) return;
+    speechSynthesis.cancel();
+    var u = new SpeechSynthesisUtterance(t), voces = speechSynthesis.getVoices();
+    var v = ['es-MX','es-US','es'].map(function(l){
+      return voces.filter(function(x){ return x.lang.replace('_','-').indexOf(l) === 0; })[0];
+    }).filter(Boolean)[0];
+    if (v) u.voice = v;
+    u.lang = v ? v.lang : 'es-MX';
+    frase = u;
+    setTimeout(function(){ if (frase === u) speechSynthesis.speak(u); }, 80);
+  } catch (e) {}
+}
+function callar(){ frase = null; try { speechSynthesis.cancel(); } catch (e) {} }
+function sonar(tipo){
+  if (!audio) return;
+  try {
+    ({paso:[660], bien:[660, 880, 1100], mal:[300, 220]})[tipo].forEach(function(f, i){
+      var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * 0.16;
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.25, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      o.connect(g); g.connect(audio.destination);
+      o.start(t); o.stop(t + 0.16);
+    });
+  } catch (e) {}
+}
+function primerNombre(n){ return n.trim().split(/\s+/)[0].toLowerCase(); }
 
 function tecla(t){
+  despertarSonido();
   if (ocupado || !listoLink) return;
   $('msg').textContent = '';
   pin = t === 'Borrar' ? pin.slice(0,-1) : (pin + t).slice(0,4);
   pintar();
   if (pin.length === 4) {
     ocupado = true;
-    $('msg').textContent = 'Buscando…';
+    letrero('Buscando…');
     (REGISTRO ? llamar('identificarRegistro', [pin, REGISTRO]) : llamar('identificar', [pin, CLAVE])).then(mostrar).catch(falla);
   }
 }
@@ -226,7 +286,11 @@ function cargarModelos(){
   return modelos;
 }
 function pausa(ms){ return new Promise(function(ok){ setTimeout(ok, ms); }); }
-function avisar(t){ $('msg').style.color = 'var(--tinta)'; $('msg').textContent = t; }
+// Con voz es una instrucción para la persona; sin voz, solo un aviso
+function avisar(t, voz){
+  letrero(t);
+  if (voz) { sonar('paso'); hablar(voz); }
+}
 
 // giro: 0 de frente, positivo hacia la izquierda de la persona
 // Analiza una copia del cuadro: con el video directo la librería puede quedarse esperando
@@ -243,16 +307,17 @@ async function mirar(conVector){
   return {giro:(p[30].x - p[0].x) / (p[16].x - p[0].x) - 0.5, vector:r.descriptor ? Array.from(r.descriptor) : null};
 }
 async function esperarCara(s, conVector, cumple, segundos){
-  var limite = Date.now() + segundos * 1000, vueltas = 0, sinCara = 0;
+  var limite = Date.now() + segundos * 1000, vueltas = 0, sinCara = 0, vista = Date.now(), dicho = false;
   while (Date.now() < limite || vueltas < 3) {
     if (s !== sesion) throw new Error('Cancelado');
     var c = await mirar(conVector);
     if (s !== sesion) throw new Error('Cancelado');
     vueltas++;
     sinCara = c ? 0 : sinCara + 1;
-    if (c) $('cam').className = 'cara';
+    if (c) { $('cam').className = 'cara'; vista = Date.now(); }
     else if (sinCara > 1) $('cam').className = 'mal';   // Un cuadro perdido no cuenta
     if (c && cumple(c.giro)) { $('pista').textContent = ''; return c; }
+    if (!dicho && Date.now() - vista > 5000) { dicho = true; hablar('No veo tu cara. Ponte frente a la cámara.'); }
     $('pista').textContent = c ? 'Ya veo tu cara. Sigue la instrucción de arriba.' : 'No veo tu cara. Ponla completa dentro del recuadro.';
     await pausa(60);
   }
@@ -275,7 +340,7 @@ async function capturar(s){
   avisar('Preparando la cámara…');
   try { await Promise.race([cargarModelos(), pausa(60000).then(function(){ throw 0; })]); }
   catch (e) { return r; }
-  avisar('Mira de frente a la cámara');
+  avisar('MIRA DE FRENTE', 'Mira de frente a la cámara');
   r.motivo = 'No detecté tu cara de frente.';
   var a = await esperarCara(s, true, deFrente, 15);
   r.foto = foto();
@@ -283,9 +348,10 @@ async function capturar(s){
   r.vectores.push(a.vector);
   r.motivo = 'No detecté que giraras la cabeza.';
   var lado = Math.random() < 0.5 ? 1 : -1;
-  avisar(lado > 0 ? '← Gira la cabeza hacia tu izquierda' : 'Gira la cabeza hacia tu derecha →');
-  if (!await esperarCara(s, false, function(g){ return g * lado > 0.16; }, 12)) return r;
-  avisar('Ahora mira de frente otra vez');
+  if (lado > 0) avisar('← VOLTEA A TU IZQUIERDA', 'Voltea la cabeza a tu izquierda');
+  else avisar('VOLTEA A TU DERECHA →', 'Voltea la cabeza a tu derecha');
+  if (!await esperarCara(s, false, function(g){ return g * lado > 0.16; }, 15)) return r;
+  avisar('MIRA DE FRENTE OTRA VEZ', 'Ahora mira de frente otra vez');
   r.motivo = 'No te vi de frente al final.';
   var b = await esperarCara(s, true, deFrente, 12);
   if (!b) return r;
@@ -307,7 +373,7 @@ async function registrarRostro(){
     avisar('Preparando la cámara…');
     try { await cargarModelos(); } catch (e) { throw new Error('No se pudo cargar el reconocimiento. Revisa tu internet.'); }
     while (v.length < 5) {
-      avisar('Mira de frente. Toma ' + (v.length + 1) + ' de 5');
+      avisar('MIRA DE FRENTE ' + (v.length + 1) + ' de 5', v.length ? '' : 'Mira de frente y no te muevas');
       var c = await esperarCara(s, true, function(g){ return Math.abs(g) < 0.13; }, 20);
       if (!c) throw new Error('No se ve bien el rostro. Busca más luz e intenta otra vez.');
       v.push(c.vector);
@@ -317,7 +383,7 @@ async function registrarRostro(){
     avisar('Guardando…');
     $('cancelar').disabled = true;
     llamar('guardarRostro', [elPin, REGISTRO, v]).then(function(r){
-      terminar('Rostro registrado', r.nombre + ' ya puede checar.');
+      terminar('Rostro registrado', r.nombre + ' ya puede checar.', false, 'Listo. Rostro registrado');
     }).catch(fallaServidor);
   } catch (e) { if (s === sesion) falla(e); }
 }
@@ -360,7 +426,7 @@ async function intentar(s, elPin, u){
   $('pista').textContent = '';
   $('cam').className = '';
   if (conRostro) c = await capturar(s);
-  else { await camaraLista(s); avisar('Mira a la cámara'); $('pista').textContent = 'Aún no tienes tu rostro registrado. Avisa a la oficina.'; await pausa(3000); if (s !== sesion) return; c = {foto:foto(), vectores:[], vivo:false}; }
+  else { await camaraLista(s); avisar('MIRA A LA CÁMARA', 'Mira a la cámara'); $('pista').textContent = 'Aún no tienes tu rostro registrado. Avisa a la oficina.'; await pausa(3000); if (s !== sesion) return; c = {foto:foto(), vectores:[], vivo:false}; }
   if (s !== sesion) return;
   avisar('Revisando…');
   $('pista').textContent = '';
@@ -372,29 +438,35 @@ async function intentar(s, elPin, u){
     if (!r.reintentar) return listo(r);
     $('ops').hidden = !auto;
     $('cam').className = 'mal';
-    $('msg').style.color = '';
-    $('msg').textContent = c.motivo + ' ' + (r.quedan === 1 ? 'Queda 1 intento.' : 'Quedan ' + r.quedan + ' intentos.');
+    var aviso = c.motivo + ' ' + (r.quedan === 1 ? 'Queda 1 intento.' : 'Quedan ' + r.quedan + ' intentos.');
+    letrero(aviso, true);
+    sonar('mal');
+    hablar(aviso.replace('Queda 1', 'Queda un'));
     $('pista').textContent = 'Quítate casco, lentes o cubrebocas y busca buena luz.';
-    return pausa(4500).then(function(){ if (s === sesion) return intentar(s, elPin, u); });
+    return pausa(6000).then(function(){ if (s === sesion) return intentar(s, elPin, u); });
   }).catch(function(e){ if (s === sesion) fallaServidor(e); });
 }
 function fallaServidor(e){ $('cancelar').disabled = false; falla(e); }
 function listo(r){
   if (r.revision) terminar('Pendiente de revisión', ETIQUETA[r.tipo] + ' ' + r.hora + ', ' + r.nombre + '. ' +
-    'Quedó guardado con tu foto y la oficina lo va a revisar.', true);
-  else terminar(ETIQUETA[r.tipo] + ' ' + r.hora, MENSAJE[r.tipo] + r.nombre + '! Tu registro quedó guardado.');
+    'Quedó guardado con tu foto y la oficina lo va a revisar.', true,
+    'Tu checada quedó pendiente de revisión');
+  else terminar(ETIQUETA[r.tipo] + ' ' + r.hora, MENSAJE[r.tipo] + r.nombre + '! Tu registro quedó guardado.', false,
+    'Listo, ' + primerNombre(r.nombre) + '. ' + ETIQUETA[r.tipo] + ', registrado');
 }
-function terminar(titulo, texto, mal){
+function terminar(titulo, texto, mal, voz){
   $('cancelar').disabled = false;
   reiniciar();
   ocupado = true;
-  $('rTipo').textContent = titulo;
-  $('rTipo').style.color = mal ? 'var(--error)' : '';
+  $('rTipo').textContent = (mal ? '' : '✓ ') + titulo;
   $('rTexto').textContent = texto;
   ver('listo');
+  document.body.className = mal ? 'revisar' : 'bien';
+  sonar(mal ? 'mal' : 'bien');
+  hablar(voz);
   setTimeout(reiniciar, 6000);
 }
-$('cancelar').onclick = reiniciar;
+$('cancelar').onclick = function(){ callar(); reiniciar(); };
 
 // Al abrir: revisa el link y pone tu logo
 avisar('Conectando…');
